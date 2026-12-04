@@ -9,7 +9,9 @@ services:
       args:
         API_URL: http://localhost:5198/api
         ASSET_BASE_URL: http://localhost:5198
-    image: xchang-frontend:latest
+        VERSION: ${IMAGE_TAG:-latest}
+        REVISION: ${GIT_SHA:-local}
+    image: ${FRONTEND_IMAGE:-xchang-frontend}:${IMAGE_TAG:-latest}
     container_name: xchang-frontend
     ports:
       - "9200:8080"

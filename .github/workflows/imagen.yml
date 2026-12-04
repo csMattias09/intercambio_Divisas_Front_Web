@@ -1,0 +1,107 @@
+name: Imagen Docker
+
+# Pipeline de entrega del frontend (complementa al workflow "Pruebas", que ya ejecuta Vitest):
+#   pull_request a master -> construye la imagen y la escanea (no publica nada)
+#   push a master         -> escanea, publica en GHCR (sha-<commit>) y VERIFICA el despliegue en Vercel
+#   tag vX.Y.Z            -> igual, y publica ademas la etiqueta de version X.Y.Z
+# El sitio en produccion lo publica Vercel (vercel.json: quasar build -> dist/spa) al detectar el push a master.
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+concurrency:
+  group: imagen-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  imagen:
+    name: Imagen del frontend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nombre y etiqueta de la imagen
+        id: meta
+        run: |
+          echo "nombre=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/xchang-frontend" >> "$GITHUB_OUTPUT"
+          echo "sha=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else echo "version=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Construir la imagen (sin publicar) para escanearla
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: xchang-frontend:scan
+          build-args: |
+            API_URL=${{ vars.API_URL || 'http://localhost:5198/api' }}
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+            SOURCE=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Escaneo de vulnerabilidades (Trivy) - bloquea si hay CRITICAL
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: xchang-frontend:scan
+          severity: CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Iniciar sesion en GHCR
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar en GHCR (version + sha)
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.nombre }}:${{ steps.meta.outputs.version }}
+            ${{ steps.meta.outputs.nombre }}:${{ steps.meta.outputs.sha }}
+          build-args: |
+            API_URL=${{ vars.API_URL || 'http://localhost:5198/api' }}
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+            SOURCE=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+
+  verificar-despliegue:
+    name: Verificar el sitio publicado en Vercel
+    needs: imagen
+    # Solo en push a master y si el repositorio define la variable WEB_URL (https://xchang-theta.vercel.app)
+    if: ${{ github.ref == 'refs/heads/master' && github.event_name == 'push' && vars.WEB_URL != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar que el sitio responde 200 y sirve la SPA (maximo 10 minutos)
+        env:
+          WEB_URL: ${{ vars.WEB_URL }}
+        run: |
+          for intento in $(seq 1 40); do
+            codigo="$(curl -s -o cuerpo.html -w '%{http_code}' --max-time 10 "$WEB_URL/" || true)"
+            echo "[$intento] HTTP $codigo"
+            if [ "$codigo" = "200" ] && grep -q 'q-app' cuerpo.html; then echo "Sitio verificado: $WEB_URL"; exit 0; fi
+            sleep 15
+          done
+          echo "El sitio no respondio correctamente: revisar Vercel (Deployments) o hacer Instant Rollback."
+          exit 1

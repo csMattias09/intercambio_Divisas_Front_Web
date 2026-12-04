@@ -1,0 +1,3 @@
+# Dockerfile y scripts deben conservar fin de linea LF aunque se clonen en Windows (autocrlf).
+*.sh text eol=lf
+Dockerfile text eol=lf
