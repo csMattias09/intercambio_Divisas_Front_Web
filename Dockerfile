@@ -3,7 +3,9 @@ FROM node:22-alpine AS build
 WORKDIR /app
 
 COPY . .
-RUN npm ci
+# --ignore-scripts: no ejecuta scripts de instalacion de terceros (regla docker:S6505 de SonarCloud).
+# El unico script propio es postinstall (quasar prepare), que quasar build ya cubre.
+RUN npm ci --ignore-scripts
 
 ARG API_URL=http://localhost:5198/api
 ARG ASSET_BASE_URL=http://localhost:5198
